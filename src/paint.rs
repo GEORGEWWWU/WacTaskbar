@@ -651,6 +651,21 @@ impl Canvas {
         self.upload(hwnd, x, y)
     }
 
+    pub fn save_desktop_capture(path: &std::path::Path) -> std::io::Result<()> {
+        let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let mut frame = Dib::new(width, height).ok_or_else(std::io::Error::last_os_error)?;
+        let screen = unsafe { GetDC(null_mut()) };
+        let ok = unsafe { BitBlt(frame.dc, 0, 0, width, height, screen, 0, 0, SRCCOPY | CAPTUREBLT) };
+        unsafe { ReleaseDC(null_mut(), screen); }
+        if ok == 0 { return Err(std::io::Error::last_os_error()); }
+        let mut data = Vec::with_capacity(8 + (width * height * 4) as usize);
+        data.extend_from_slice(&width.to_le_bytes());
+        data.extend_from_slice(&height.to_le_bytes());
+        for pixel in frame.pixels() { data.extend_from_slice(&(*pixel | 0xff000000).to_le_bytes()); }
+        std::fs::write(path, data)
+    }
+
     fn upload(&mut self, hwnd: HWND, x: i32, y: i32) -> bool {
         let size = SIZE {
             cx: self.frame.width,

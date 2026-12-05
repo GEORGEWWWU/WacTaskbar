@@ -73,6 +73,15 @@ fn main() {
         native_shell::run_helper(dock, target, action == "context", lookup == "name");
         return;
     }
+    if args.iter().any(|arg| arg == "--poster-capture") {
+        let dock = unsafe { FindWindowW(DOCK_CLASS, null()) };
+        if !dock.is_null() {
+            unsafe {
+                PostMessageW(dock, WM_APP + 14, 0, 0);
+            }
+        }
+        return;
+    }
     let restore = args.iter().any(|arg| arg == "--restore");
     if restore {
         let dock = unsafe { FindWindowW(DOCK_CLASS, null()) };
@@ -1038,6 +1047,18 @@ impl Dock {
             )
         };
         match message.message {
+            value if value == WM_APP + 14 => {
+                // Block the render loop while the compositor includes the frozen glass frame.
+                // This prevents desktop duplication from ever sampling the glass itself.
+                unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE); DwmFlush(); }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = Canvas::save_desktop_capture(&exe.with_extension("screenshot"));
+                }
+                if self.material == Material::LiquidGlass {
+                    unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE); DwmFlush(); }
+                }
+            }
             TRAY_STATE => {
                 let popup =
                     unsafe { FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), null()) };
