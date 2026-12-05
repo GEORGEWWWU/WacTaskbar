@@ -421,7 +421,7 @@ impl Layout {
         const EDGE: f32 = 4.0;
         const GROUP_GAP: f32 = 8.0;
         const CLOCK: f32 = 88.0;
-        const TRAY_WIDTH: f32 = 20.0 * 4.0;
+        const TRAY_WIDTH: f32 = 24.0 * 4.0;
         let fixed = EDGE * 2.0 + SLOT * 2.0 + CLOCK + GROUP_GAP * 2.0 + TRAY_WIDTH;
         let room = (((monitor_width - fixed) / SLOT).floor() as usize).clamp(1, 40);
         let overflow = task_count > room;
@@ -451,10 +451,10 @@ impl Layout {
         }
         let clock_divider = x + GROUP_GAP / 2.0;
         x += GROUP_GAP;
-        add(&mut slots, &mut x, Item::Tray, 20.0);
-        add(&mut slots, &mut x, Item::Network, 20.0);
-        add(&mut slots, &mut x, Item::Volume, 20.0);
-        add(&mut slots, &mut x, Item::Input, 20.0);
+        add(&mut slots, &mut x, Item::Tray, 24.0);
+        add(&mut slots, &mut x, Item::Network, 24.0);
+        add(&mut slots, &mut x, Item::Volume, 24.0);
+        add(&mut slots, &mut x, Item::Input, 24.0);
         add(&mut slots, &mut x, Item::Clock, CLOCK);
 
         Self {
@@ -914,15 +914,15 @@ impl Dock {
                 canvas.rect(
                     [
                         slot.start + if compact { 1.0 } else { 2.0 },
-                        if compact { 13.0 } else { 4.0 },
+                        if compact { 11.0 } else { 4.0 },
                         if slot.item == Item::Clock {
                             slot.width - 4.0
                         } else if compact {
-                            18.0
+                            22.0
                         } else {
                             36.0
                         },
-                        if compact { 18.0 } else { 36.0 },
+                        if compact { 22.0 } else { 36.0 },
                     ],
                     6.0,
                     0xeeeeee,

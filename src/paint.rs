@@ -475,7 +475,7 @@ impl Canvas {
             Glyph::Volume => "\u{e767}",
         };
         let size = (if matches!(glyph, Glyph::Network | Glyph::Volume) {
-            10.0
+            14.0
         } else {
             20.0
         } * self.scale)
@@ -486,12 +486,12 @@ impl Canvas {
     }
     pub fn input_indicator(&mut self, center: f32, label: &str) {
         let label = if label == "中" { "中" } else { "A" };
-        if let Some(icon) = Icon::label(label, (10.0 * self.scale).round() as i32) {
+        if let Some(icon) = Icon::label(label, (14.0 * self.scale).round() as i32) {
             self.icon(center, 22., &icon);
         }
     }
     pub fn tray_arrow(&mut self, center: f32, angle: f32) {
-        let Some(icon) = Icon::symbol("\u{e70e}", (10.0 * self.scale).round() as i32) else {
+        let Some(icon) = Icon::symbol("\u{e70e}", (14.0 * self.scale).round() as i32) else {
             return;
         };
         let radius = (icon.size as f32 * 0.75).ceil() as i32;
