@@ -328,6 +328,7 @@ fn premultiply(rgb: u32, alpha: u32) -> u32 {
 pub struct Canvas {
     frame: Dib,
     text_mask: Dib,
+    foreground: Vec<u32>,
     scale: f32,
 }
 
@@ -336,6 +337,7 @@ impl Canvas {
         Some(Self {
             frame: Dib::new(width, height)?,
             text_mask: Dib::new(width * 3, height * 3)?,
+            foreground: vec![0; (width * height) as usize],
             scale,
         })
     }
@@ -344,9 +346,6 @@ impl Canvas {
         self.frame.width == width && self.frame.height == height && self.scale == scale
     }
 
-    pub fn glass_pixels(&mut self, pixels: &[u32]) {
-        self.frame.pixels().copy_from_slice(pixels);
-    }
     pub fn clear(&mut self) {
         self.frame.pixels().fill(0);
         self.text_mask.pixels().fill(0);
@@ -611,7 +610,7 @@ impl Canvas {
         }
     }
 
-    pub fn present(&mut self, hwnd: HWND, x: i32, y: i32) -> bool {
+    pub fn present(&mut self, hwnd: HWND, x: i32, y: i32, background: Option<&[u32]>) -> bool {
         unsafe { GdiFlush() };
         let width = self.frame.width as usize;
         let mask = self.text_mask.pixels();
@@ -627,6 +626,28 @@ impl Canvas {
                 over(pixel, premultiply(0xffffff, (sum + 4) / 9));
             }
         }
+        if let Some(background) = background {
+            self.foreground.copy_from_slice(self.frame.pixels());
+            return self.refresh_glass(background, hwnd, x, y);
+        }
+        self.upload(hwnd, x, y)
+    }
+
+    pub fn refresh_glass(&mut self, background: &[u32], hwnd: HWND, x: i32, y: i32) -> bool {
+        for ((pixel, bg), foreground) in self
+            .frame
+            .pixels()
+            .iter_mut()
+            .zip(background)
+            .zip(&self.foreground)
+        {
+            *pixel = *bg;
+            over(pixel, *foreground);
+        }
+        self.upload(hwnd, x, y)
+    }
+
+    fn upload(&mut self, hwnd: HWND, x: i32, y: i32) -> bool {
         let size = SIZE {
             cx: self.frame.width,
             cy: self.frame.height,

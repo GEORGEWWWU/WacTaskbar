@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, clippy::collapsible_if)]
 // Ported from Wacisland. Keep the upstream optical/capture implementation intact.
 //! Native Direct3D 11 Liquid Glass renderer + cropped DXGI Desktop Duplication backdrop capture.
 //!
@@ -698,7 +698,7 @@ impl LiquidGlassEngine {
             ],
             // bg_overlay_alpha, specular_strength, top/bottom inner rim, top/bottom crisp hairline
             lighting: [bg_alpha, spec_s, spec_s * 0.20, spec_s * 0.22],
-            light_offset: [0.0, -1.0, canvas_to_bg_x, canvas_to_bg_y],
+            light_offset: [1.12, 0.0, canvas_to_bg_x, canvas_to_bg_y],
             bg_metrics: [
                 inv_bg_w,
                 inv_bg_h,
@@ -766,7 +766,7 @@ impl LiquidGlassEngine {
             ctx.PSSetShader(&pipe.ps, None);
             ctx.PSSetConstantBuffers(0, Some(&[Some(pipe.cbuffer.clone())]));
             if has_bg {
-                ctx.PSSetShaderResources(0, Some(&[self.bg_srv.clone()]));
+                ctx.PSSetShaderResources(0, Some(std::slice::from_ref(&self.bg_srv)));
             } else {
                 ctx.PSSetShaderResources(0, Some(&[None]));
             }

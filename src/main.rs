@@ -834,7 +834,11 @@ impl Dock {
 
     fn draw(&mut self, show: bool) -> bool {
         if self.fullscreen {
-            unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+                KillTimer(self.hwnd, TIMER_GLASS);
+            }
+            self.glass = None;
             self.acrylic_background(0, 0, 0, 0, false);
             return true;
         }
@@ -864,9 +868,9 @@ impl Dock {
                 .is_none_or(|glass| !glass.matches(width as u32, height as u32))
             {
                 self.glass = glass::Glass::new(width as u32, height as u32).ok();
-            }
-            if let Some(glass) = &mut self.glass {
-                glass.update(self.hwnd, self.scale);
+                if let Some(glass) = &mut self.glass {
+                    glass.update(self.hwnd, self.scale);
+                }
             }
             unsafe {
                 SetTimer(self.hwnd, TIMER_GLASS, 33, None);
@@ -883,11 +887,6 @@ impl Dock {
         };
         canvas.clear();
         canvas.capsule(layout.width, HEIGHT, material);
-        if material == Material::LiquidGlass {
-            if let Some(glass) = &self.glass {
-                canvas.glass_pixels(&glass.pixels);
-            }
-        }
         if let Some(divider) = layout.launcher_divider {
             canvas.rect([divider - 0.5, 14.0, 1.0, 16.0], 0.5, 0xffffff, 36);
         }
@@ -1005,7 +1004,12 @@ impl Dock {
                 canvas.glyph(center, 22.0, glyph);
             }
         }
-        let drawn = canvas.present(self.hwnd, x, y);
+        let drawn = canvas.present(
+            self.hwnd,
+            x,
+            y,
+            self.glass.as_ref().map(|glass| glass.pixels.as_slice()),
+        );
         if drawn && show && unsafe { IsWindowVisible(self.hwnd) } == 0 {
             unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
         }
@@ -1103,10 +1107,15 @@ impl Dock {
             }
             WM_TIMER => match message.wParam {
                 TIMER_GLASS => {
-                    if let Some(glass) = &mut self.glass {
-                        if glass.update(self.hwnd, self.scale) {
-                            self.draw(true);
+                    if let Some(glass) = &mut self.glass
+                        && glass.update(self.hwnd, self.scale)
+                        && let Some(canvas) = &mut self.canvas
+                    {
+                        let mut position = RECT::default();
+                        unsafe {
+                            GetWindowRect(self.hwnd, &mut position);
                         }
+                        canvas.refresh_glass(&glass.pixels, self.hwnd, position.left, position.top);
                     }
                 }
                 TIMER_TRAY_ANIMATION => {

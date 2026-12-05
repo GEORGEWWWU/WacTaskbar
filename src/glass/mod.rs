@@ -149,6 +149,9 @@ impl Glass {
         ) {
             return false;
         }
+        self.read_pixels()
+    }
+    fn read_pixels(&mut self) -> bool {
         unsafe {
             self.context.CopyResource(&self.staging, &self.target);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -159,18 +162,84 @@ impl Glass {
             {
                 return false;
             }
+            let mut changed = false;
             for y in 0..self.height as usize {
                 let source = std::slice::from_raw_parts(
                     mapped.pData.cast::<u8>().add(y * mapped.RowPitch as usize),
                     (self.width * 4) as usize,
                 );
-                for (x, pixel) in source.chunks_exact(4).enumerate() {
-                    self.pixels[y * self.width as usize + x] =
-                        u32::from_le_bytes(pixel.try_into().unwrap());
+                let destination =
+                    &mut self.pixels[y * self.width as usize..(y + 1) * self.width as usize];
+                // Windows is little-endian. BGRA bytes already match the layered
+                // window's premultiplied u32 layout, so no per-pixel conversion.
+                let old =
+                    std::slice::from_raw_parts(destination.as_ptr().cast::<u8>(), source.len());
+                if old != source {
+                    std::ptr::copy_nonoverlapping(
+                        source.as_ptr(),
+                        destination.as_mut_ptr().cast::<u8>(),
+                        source.len(),
+                    );
+                    changed = true;
                 }
             }
             self.context.Unmap(&self.staging, 0);
+            changed
         }
-        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gpu_magnifier_samples_a_known_gradient_at_twelve_percent_zoom() {
+        let (width, height) = (320, 80);
+        let mut glass = Glass::new(width, height).expect("D3D11 device");
+        let mut background = vec![0u8; (width * height * 4) as usize];
+        for y in 0..height {
+            for x in 0..width {
+                let offset = ((y * width + x) * 4) as usize;
+                background[offset + 2] = (x * 255 / (width - 1)) as u8;
+                background[offset + 3] = 255;
+            }
+        }
+        glass
+            .engine
+            .set_test_backdrop_bgra(&glass.gpu, width, height, &background);
+        assert!(glass.engine.render_to_rtv(
+            &glass.gpu,
+            &glass.view,
+            (0, 0),
+            width,
+            height,
+            96.,
+            Rect {
+                x: 0.,
+                y: 0.,
+                w: width as f32,
+                h: height as f32
+            },
+            40.,
+            LiquidGlassStyle {
+                is_dark: false,
+                bg_overlay_alpha: 0.,
+                specular_strength: 0.,
+                refraction_strength: 0.
+            }
+        ));
+        assert!(glass.read_pixels());
+        let actual = ((glass.pixels[(40 * width + 80) as usize] >> 16) & 255) as i32;
+        // At the midline there is no bevel sampling or highlight. 1.12x maps
+        // destination x=80.5 to source x=160+(80.5-160)/1.12, yielding ~71.
+        assert!(
+            (actual - 71).abs() <= 2,
+            "magnified gradient red={actual}, expected ~71 (unmagnified ~64)"
+        );
+        assert_eq!(
+            glass.pixels[0] >> 24,
+            0,
+            "capsule corner must remain transparent"
+        );
     }
 }
