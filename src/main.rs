@@ -1047,16 +1047,31 @@ impl Dock {
             )
         };
         match message.message {
+            value if value == WM_APP + 15 => {
+                // Poster fixture: render at the requested DPI, never scale captured pixels.
+                self.scale = (message.wParam as f32 / 100.).clamp(1., 2.);
+                self.band.bottom = message.lParam as i32;
+                self.pins.clear();
+                self.tasks.clear();
+                self.refresh_windows();
+                self.draw(true);
+            }
             value if value == WM_APP + 14 => {
                 // Block the render loop while the compositor includes the frozen glass frame.
                 // This prevents desktop duplication from ever sampling the glass itself.
-                unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE); DwmFlush(); }
+                unsafe {
+                    SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
+                    DwmFlush();
+                }
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = Canvas::save_desktop_capture(&exe.with_extension("screenshot"));
                 }
                 if self.material == Material::LiquidGlass {
-                    unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE); DwmFlush(); }
+                    unsafe {
+                        SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE);
+                        DwmFlush();
+                    }
                 }
             }
             TRAY_STATE => {
