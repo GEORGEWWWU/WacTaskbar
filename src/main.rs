@@ -2,6 +2,7 @@
 
 mod attention;
 mod backdrop;
+mod glass;
 mod identity;
 mod native_shell;
 mod order;
@@ -34,6 +35,9 @@ const APPBAR_CLASS: *const u16 = w!("WacTaskbar.AppBar");
 const REFRESH: u32 = WM_APP + 2;
 const ATTENTION: u32 = WM_APP + 9;
 const TIMER_ATTENTION: usize = 8;
+const TIMER_TRAY_ANIMATION: usize = 9;
+const TIMER_GLASS: usize = 10;
+const TRAY_STATE: u32 = WM_APP + 12;
 const RESERVE: u32 = WM_APP + 3;
 const NATIVE_SHOW: u32 = WM_APP + 4;
 const EXPLORER: u32 = WM_APP + 5;
@@ -185,6 +189,15 @@ unsafe extern "system" fn window_event(
     if hwnd.is_null() || object != OBJID_WINDOW || child != 0 {
         return;
     }
+    if event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_HIDE {
+        let mut class = [0; 80];
+        let count = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), 80) };
+        if String::from_utf16_lossy(&class[..count as usize])
+            == "TopLevelWindowForOverflowXamlIsland"
+        {
+            post(TRAY_STATE);
+        }
+    }
     if event == EVENT_SYSTEM_FOREGROUND || event == EVENT_SYSTEM_MINIMIZEEND {
         post(FOCUS);
     } else if shell::is_taskbar(hwnd) {
@@ -204,7 +217,7 @@ impl Hooks {
         for (first, last) in [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND),
-            (EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW),
+            (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         ] {
             let hook = unsafe {
@@ -405,10 +418,10 @@ impl Layout {
     fn new(task_count: usize, monitor_width: f32) -> Self {
         // Every icon occupies a 48 DIP cell, with a centered 24 DIP image.
         // Group gaps are 24 DIP, and dividers sit exactly at their midpoint.
-        const EDGE: f32 = 8.0;
-        const GROUP_GAP: f32 = 16.0;
+        const EDGE: f32 = 4.0;
+        const GROUP_GAP: f32 = 8.0;
         const CLOCK: f32 = 88.0;
-        const TRAY_WIDTH: f32 = SLOT * 4.0;
+        const TRAY_WIDTH: f32 = 20.0 * 4.0;
         let fixed = EDGE * 2.0 + SLOT * 2.0 + CLOCK + GROUP_GAP * 2.0 + TRAY_WIDTH;
         let room = (((monitor_width - fixed) / SLOT).floor() as usize).clamp(1, 40);
         let overflow = task_count > room;
@@ -438,10 +451,10 @@ impl Layout {
         }
         let clock_divider = x + GROUP_GAP / 2.0;
         x += GROUP_GAP;
-        add(&mut slots, &mut x, Item::Tray, SLOT);
-        add(&mut slots, &mut x, Item::Network, SLOT);
-        add(&mut slots, &mut x, Item::Volume, SLOT);
-        add(&mut slots, &mut x, Item::Input, SLOT);
+        add(&mut slots, &mut x, Item::Tray, 20.0);
+        add(&mut slots, &mut x, Item::Network, 20.0);
+        add(&mut slots, &mut x, Item::Volume, 20.0);
+        add(&mut slots, &mut x, Item::Input, 20.0);
         add(&mut slots, &mut x, Item::Clock, CLOCK);
 
         Self {
@@ -466,10 +479,15 @@ struct Dock {
     band: RECT,
     scale: f32,
     canvas: Option<Canvas>,
+    glass: Option<glass::Glass>,
     tasks: Vec<Task>,
     preview: Option<Box<preview::Preview>>,
     pins: Vec<Pin>,
     active: HWND,
+    tray_angle: f32,
+    tray_from: f32,
+    tray_target: f32,
+    tray_started: std::time::Instant,
     input_label: String,
     attention: attention::Attention,
     hover: Option<Item>,
@@ -497,10 +515,15 @@ impl Dock {
             band: RECT::default(),
             scale: 1.0,
             canvas: None,
+            glass: None,
             tasks: Vec::new(),
             preview: preview::Preview::new(hwnd),
             pins: Vec::new(),
             active: null_mut(),
+            tray_angle: 0.,
+            tray_from: 0.,
+            tray_target: 0.,
+            tray_started: std::time::Instant::now(),
             input_label: shell::input_label(),
             attention: attention::Attention::default(),
             hover: None,
@@ -831,11 +854,40 @@ impl Dock {
         {
             self.canvas = Canvas::new(width, height, self.scale);
         }
+        if material == Material::LiquidGlass {
+            unsafe {
+                SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+            if self
+                .glass
+                .as_ref()
+                .is_none_or(|glass| !glass.matches(width as u32, height as u32))
+            {
+                self.glass = glass::Glass::new(width as u32, height as u32).ok();
+            }
+            if let Some(glass) = &mut self.glass {
+                glass.update(self.hwnd, self.scale);
+            }
+            unsafe {
+                SetTimer(self.hwnd, TIMER_GLASS, 33, None);
+            }
+        } else {
+            self.glass = None;
+            unsafe {
+                KillTimer(self.hwnd, TIMER_GLASS);
+                SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
+            }
+        }
         let Some(canvas) = &mut self.canvas else {
             return false;
         };
         canvas.clear();
         canvas.capsule(layout.width, HEIGHT, material);
+        if material == Material::LiquidGlass {
+            if let Some(glass) = &self.glass {
+                canvas.glass_pixels(&glass.pixels);
+            }
+        }
         if let Some(divider) = layout.launcher_divider {
             canvas.rect([divider - 0.5, 14.0, 1.0, 16.0], 0.5, 0xffffff, 36);
         }
@@ -855,16 +907,22 @@ impl Dock {
                 } else {
                     10
                 };
+                let compact = matches!(
+                    slot.item,
+                    Item::Tray | Item::Network | Item::Volume | Item::Input
+                );
                 canvas.rect(
                     [
-                        slot.start + 2.0,
-                        4.0,
+                        slot.start + if compact { 1.0 } else { 2.0 },
+                        if compact { 13.0 } else { 4.0 },
                         if slot.item == Item::Clock {
                             slot.width - 4.0
+                        } else if compact {
+                            18.0
                         } else {
                             36.0
                         },
-                        36.0,
+                        if compact { 18.0 } else { 36.0 },
                     ],
                     6.0,
                     0xeeeeee,
@@ -876,10 +934,10 @@ impl Dock {
                 Item::Start => glyph = Some(Glyph::Start),
                 Item::Search => glyph = Some(Glyph::Search),
                 Item::More => glyph = Some(Glyph::More),
-                Item::Tray => glyph = Some(Glyph::Tray),
+                Item::Tray => canvas.tray_arrow(center, self.tray_angle),
                 Item::Network => glyph = Some(Glyph::Network),
                 Item::Volume => glyph = Some(Glyph::Volume),
-                Item::Input => canvas.text(center, 13., &self.input_label, 16., 400, 230),
+                Item::Input => canvas.input_indicator(center, &self.input_label),
                 Item::Pin(index) => {
                     if let Some(alpha) = self
                         .attention
@@ -974,6 +1032,23 @@ impl Dock {
             )
         };
         match message.message {
+            TRAY_STATE => {
+                let popup =
+                    unsafe { FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), null()) };
+                let target = if unsafe { IsWindowVisible(popup) } != 0 {
+                    std::f32::consts::PI
+                } else {
+                    0.
+                };
+                if target != self.tray_target {
+                    self.tray_from = self.tray_angle;
+                    self.tray_target = target;
+                    self.tray_started = std::time::Instant::now();
+                    unsafe {
+                        SetTimer(self.hwnd, TIMER_TRAY_ANIMATION, 16, None);
+                    }
+                }
+            }
             ATTENTION => {
                 let hwnd = message.lParam as HWND;
                 if message.wParam == 0x8006 && unsafe { IsWindow(hwnd) } != 0 && hwnd != self.active
@@ -1027,6 +1102,24 @@ impl Dock {
                 unsafe { SetTimer(self.hwnd, TIMER_EXPLORER, 800, None) };
             }
             WM_TIMER => match message.wParam {
+                TIMER_GLASS => {
+                    if let Some(glass) = &mut self.glass {
+                        if glass.update(self.hwnd, self.scale) {
+                            self.draw(true);
+                        }
+                    }
+                }
+                TIMER_TRAY_ANIMATION => {
+                    let t = (self.tray_started.elapsed().as_secs_f32() / 0.18).min(1.);
+                    self.tray_angle = self.tray_from
+                        + (self.tray_target - self.tray_from) * t * t * (3. - 2. * t);
+                    if t >= 1. {
+                        unsafe {
+                            KillTimer(self.hwnd, TIMER_TRAY_ANIMATION);
+                        }
+                    }
+                    self.draw(true);
+                }
                 TIMER_ATTENTION => {
                     self.attention.tick();
                     if !self.attention.animating() {
@@ -1058,6 +1151,7 @@ impl Dock {
                 }
                 TIMER_SYNC => {
                     shell::keep_native_hidden(false);
+                    post(TRAY_STATE);
                     let input = shell::input_label();
                     let changed = input != self.input_label;
                     self.input_label = input;
@@ -1325,19 +1419,25 @@ impl Dock {
     }
 
     fn settings_menu(&mut self) {
-        let materials = [Material::Transparent, Material::Solid, Material::Acrylic];
+        let materials = [
+            Material::Transparent,
+            Material::Solid,
+            Material::Acrylic,
+            Material::LiquidGlass,
+        ];
         let action = self.popup(&[
             (1, "透明", self.material == Material::Transparent),
             (2, "纯色", self.material == Material::Solid),
             (3, "原生亚克力", self.material == Material::Acrylic),
             (0, "", false),
-            (4, "Windows 设置", false),
-            (5, "退出并恢复 Windows 任务栏", false),
+            (4, "液态玻璃", self.material == Material::LiquidGlass),
+            (5, "Windows 设置", false),
+            (6, "退出并恢复 Windows 任务栏", false),
         ]);
         match action {
-            1..=3 => self.material = materials[action as usize - 1],
-            4 => shell::launch(w!("ms-settings:")),
-            5 => post(WM_CLOSE),
+            1..=4 => self.material = materials[action as usize - 1],
+            5 => shell::launch(w!("ms-settings:")),
+            6 => post(WM_CLOSE),
             _ => {}
         }
     }

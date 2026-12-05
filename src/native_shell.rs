@@ -332,3 +332,51 @@ fn resolve_explorer_context_identity() {
     }));
     println!("Resolved Explorer identity={identity}");
 }
+#[cfg(test)]
+#[test]
+#[ignore]
+fn inspect_tray_toggle() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let (_, _, element) = native_elements()
+        .unwrap()
+        .into_iter()
+        .find(|(name, _, _)| name == "显示隐藏的图标")
+        .unwrap();
+    for open in [false, true] {
+        if open {
+            invoke(&element).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        println!("open={open} name={:?}", unsafe { element.CurrentName() });
+        for id in [
+            UIA_TogglePatternId,
+            UIA_ExpandCollapsePatternId,
+            UIA_LegacyIAccessiblePatternId,
+        ] {
+            if let Ok(p) = unsafe { element.GetCurrentPattern(id) } {
+                if let Ok(p) = p.cast::<IUIAutomationTogglePattern>() {
+                    println!("toggle={:?}", unsafe { p.CurrentToggleState() });
+                }
+                if let Ok(p) = p.cast::<IUIAutomationExpandCollapsePattern>() {
+                    println!("expand={:?}", unsafe { p.CurrentExpandCollapseState() });
+                }
+                if let Ok(p) = p.cast::<IUIAutomationLegacyIAccessiblePattern>() {
+                    println!("legacy={:?}", unsafe { p.CurrentState() });
+                }
+            }
+        }
+        for class in [
+            windows_sys::w!("TopLevelWindowForOverflowXamlIsland"),
+            windows_sys::w!("NotifyIconOverflowWindow"),
+        ] {
+            let h = unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(class, std::ptr::null())
+            };
+            println!("popup={h:p} visible={}", unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(h)
+            });
+        }
+    }
+}

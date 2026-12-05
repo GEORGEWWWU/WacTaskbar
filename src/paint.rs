@@ -11,6 +11,7 @@ pub enum Material {
     Transparent,
     Solid,
     Acrylic,
+    LiquidGlass,
 }
 
 impl Material {
@@ -19,6 +20,7 @@ impl Material {
             "transparent" => Some(Self::Transparent),
             "solid" => Some(Self::Solid),
             "acrylic" => Some(Self::Acrylic),
+            "liquid" | "liquid-glass" => Some(Self::LiquidGlass),
             _ => None,
         }
     }
@@ -29,7 +31,6 @@ pub enum Glyph {
     Start,
     Search,
     More,
-    Tray,
     Network,
     Volume,
 }
@@ -170,6 +171,12 @@ impl Icon {
         image
     }
     pub fn symbol(symbol: &str, size: i32) -> Option<Self> {
+        Self::font_icon(symbol, size, w!("Segoe Fluent Icons"))
+    }
+    pub fn label(symbol: &str, size: i32) -> Option<Self> {
+        Self::font_icon(symbol, size, w!("Segoe UI Variable Text"))
+    }
+    fn font_icon(symbol: &str, size: i32, face: *const u16) -> Option<Self> {
         let source_size = size * 4;
         let mut dib = Dib::new(source_size, source_size)?;
         dib.pixels().fill(0);
@@ -188,7 +195,7 @@ impl Icon {
                 CLIP_DEFAULT_PRECIS.into(),
                 ANTIALIASED_QUALITY.into(),
                 DEFAULT_PITCH.into(),
-                w!("Segoe Fluent Icons"),
+                face,
             )
         };
         if font.is_null() {
@@ -337,6 +344,9 @@ impl Canvas {
         self.frame.width == width && self.frame.height == height && self.scale == scale
     }
 
+    pub fn glass_pixels(&mut self, pixels: &[u32]) {
+        self.frame.pixels().copy_from_slice(pixels);
+    }
     pub fn clear(&mut self) {
         self.frame.pixels().fill(0);
         self.text_mask.pixels().fill(0);
@@ -395,6 +405,7 @@ impl Canvas {
                     255,
                 );
             }
+            Material::LiquidGlass => {}
             Material::Acrylic => {
                 self.rect(
                     [0.5, 0.5, width - 1.0, height - 1.0],
@@ -460,13 +471,74 @@ impl Canvas {
             Glyph::Start => "\u{e8a5}",
             Glyph::Search => "\u{e721}",
             Glyph::More => "\u{e712}",
-            Glyph::Tray => "\u{e70e}",
             Glyph::Network => "\u{e701}",
             Glyph::Volume => "\u{e767}",
         };
-        let size = (20.0 * self.scale).round() as i32;
+        let size = (if matches!(glyph, Glyph::Network | Glyph::Volume) {
+            10.0
+        } else {
+            20.0
+        } * self.scale)
+            .round() as i32;
         if let Some(icon) = Icon::symbol(symbol, size) {
             self.icon(cx, cy, &icon);
+        }
+    }
+    pub fn input_indicator(&mut self, center: f32, label: &str) {
+        let label = if label == "中" { "中" } else { "A" };
+        if let Some(icon) = Icon::label(label, (10.0 * self.scale).round() as i32) {
+            self.icon(center, 22., &icon);
+        }
+    }
+    pub fn tray_arrow(&mut self, center: f32, angle: f32) {
+        let Some(icon) = Icon::symbol("\u{e70e}", (10.0 * self.scale).round() as i32) else {
+            return;
+        };
+        let radius = (icon.size as f32 * 0.75).ceil() as i32;
+        let cx = (center * self.scale).round() as i32;
+        let cy = (22. * self.scale).round() as i32;
+        let width = self.frame.width;
+        let height = self.frame.height;
+        let pixels = self.frame.pixels();
+        let (sin, cos) = angle.sin_cos();
+        for y in -radius..=radius {
+            for x in -radius..=radius {
+                let sx = cos * x as f32 + sin * y as f32 + (icon.size - 1) as f32 / 2.;
+                let sy = -sin * x as f32 + cos * y as f32 + (icon.size - 1) as f32 / 2.;
+                let ix = sx.floor() as i32;
+                let iy = sy.floor() as i32;
+                let mut channels = [0f32; 4];
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        if ix + dx >= 0
+                            && iy + dy >= 0
+                            && ix + dx < icon.size
+                            && iy + dy < icon.size
+                        {
+                            let weight = if dx == 0 {
+                                1. - (sx - ix as f32)
+                            } else {
+                                sx - ix as f32
+                            } * if dy == 0 {
+                                1. - (sy - iy as f32)
+                            } else {
+                                sy - iy as f32
+                            };
+                            let value = icon.pixels[((iy + dy) * icon.size + ix + dx) as usize];
+                            for (i, c) in channels.iter_mut().enumerate() {
+                                *c += ((value >> (8 * i)) & 255) as f32 * weight;
+                            }
+                        }
+                    }
+                }
+                if cx + x >= 0 && cy + y >= 0 && cx + x < width && cy + y < height {
+                    let value = channels
+                        .iter()
+                        .enumerate()
+                        .fold(0, |v, (i, c)| v | ((c.round() as u32).min(255) << (8 * i)));
+                    over(&mut pixels[((cy + y) * width + cx + x) as usize], value);
+                }
+            }
         }
     }
     pub fn text(&mut self, center: f32, y: f32, value: &str, size: f32, weight: i32, opacity: u32) {
