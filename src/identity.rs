@@ -32,7 +32,11 @@ pub fn app_id(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<String> {
 }
 
 pub fn shortcut_id(path: &Path) -> Option<String> {
-    let name = wide(&path.to_string_lossy());
+    let text = path.to_string_lossy();
+    if let Some(id) = text.strip_prefix("shell:AppsFolder\\") {
+        return Some(id.to_string());
+    }
+    let name = wide(&text);
     unsafe {
         SHGetPropertyStoreFromParsingName::<_, _, IPropertyStore>(
             PCWSTR(name.as_ptr()),

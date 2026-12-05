@@ -6,6 +6,7 @@ mod order;
 mod paint;
 mod preview;
 mod shell;
+mod taskband;
 
 use paint::{Canvas, Glyph, Icon, Material};
 use shell::{DOCK_CLASS, Handle, MUTEX_NAME, Reservation, wide};
@@ -358,7 +359,6 @@ struct Task {
 enum Item {
     Start,
     Search,
-    Explorer,
     Task(usize),
     More,
     Clock,
@@ -386,7 +386,7 @@ impl Layout {
         const EDGE: f32 = 8.0;
         const GROUP_GAP: f32 = 16.0;
         const CLOCK: f32 = 88.0;
-        let fixed = EDGE * 2.0 + SLOT * 4.0 + CLOCK + GROUP_GAP * 2.0;
+        let fixed = EDGE * 2.0 + SLOT * 2.0 + CLOCK + GROUP_GAP * 2.0;
         let room = (((monitor_width - fixed) / SLOT).floor() as usize).clamp(1, 40);
         let overflow = task_count > room;
         let visible_tasks = if overflow { room - 1 } else { task_count };
@@ -400,7 +400,7 @@ impl Layout {
             });
             *x += width;
         };
-        for item in [Item::Start, Item::Search, Item::Explorer] {
+        for item in [Item::Start, Item::Search] {
             add(&mut slots, &mut x, item, SLOT);
         }
         let launcher_divider = (task_count > 0).then_some(x + GROUP_GAP / 2.0);
@@ -442,7 +442,6 @@ struct Dock {
     tasks: Vec<Task>,
     preview: Option<Box<preview::Preview>>,
     pins: Vec<Pin>,
-    explorer_icon: Option<Icon>,
     active: HWND,
     hover: Option<Item>,
     pressed: Option<Item>,
@@ -472,7 +471,6 @@ impl Dock {
             tasks: Vec::new(),
             preview: preview::Preview::new(hwnd),
             pins: Vec::new(),
-            explorer_icon: None,
             active: null_mut(),
             hover: None,
             pressed: None,
@@ -503,9 +501,6 @@ impl Dock {
         if self.band.bottom == 0 {
             self.band = self.bounds;
         }
-        if self.explorer_icon.is_none() || self.scale != old_scale {
-            self.explorer_icon = Icon::explorer((20.0 * self.scale).round() as i32);
-        }
         if self.scale != old_scale {
             self.tasks.clear();
             self.refresh_windows();
@@ -535,7 +530,8 @@ impl Dock {
     }
 
     fn refresh_windows(&mut self) -> bool {
-        let paths = shell::pinned_shortcuts();
+        let paths = taskband::pinned()
+            .unwrap_or_else(|_| self.pins.iter().map(|pin| pin.path.clone()).collect());
         let mut pins_changed = !self.pins.iter().map(|pin| &pin.path).eq(paths.iter());
         if pins_changed {
             self.pins = paths
@@ -847,13 +843,6 @@ impl Dock {
             match slot.item {
                 Item::Start => glyph = Some(Glyph::Start),
                 Item::Search => glyph = Some(Glyph::Search),
-                Item::Explorer => {
-                    if let Some(icon) = &self.explorer_icon {
-                        canvas.icon(center, 22.0, icon);
-                    } else {
-                        glyph = Some(Glyph::Folder);
-                    }
-                }
                 Item::More => glyph = Some(Glyph::More),
                 Item::Pin(index) => {
                     let windows = &self.pins[index].windows;
@@ -1167,7 +1156,6 @@ impl Dock {
         match item {
             Item::Start => shell::native_shortcut(VK_LWIN),
             Item::Search => shell::toggle_search(),
-            Item::Explorer => shell::launch(w!("explorer.exe")),
             Item::Task(index) => {
                 let windows = self.tasks[index].windows.clone();
                 if windows.len() == 1 {

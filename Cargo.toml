@@ -26,6 +26,8 @@ features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_System_Com",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]
 
@@ -46,6 +48,9 @@ features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_UI_Shell",
     "Win32_System_Com",
+    "Win32_UI_Shell_Common",
+    "Win32_System_Com",
+    "Win32_UI_Shell_Common",
     "implement",
     "Win32_System_WinRT_Graphics_Direct2D",
     "Graphics_Effects",

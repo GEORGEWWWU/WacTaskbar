@@ -385,69 +385,6 @@ pub fn toggle_search() {
     }
 }
 
-pub fn pinned_shortcuts() -> Vec<PathBuf> {
-    let Some(appdata) = std::env::var_os("APPDATA") else {
-        return Vec::new();
-    };
-    let folder =
-        PathBuf::from(appdata).join("Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar");
-    let mut shortcuts: Vec<_> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| PathBuf::from(entry.path().to_string_lossy().replace('/', "\\")))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "lnk"))
-        .collect();
-    // Explorer stores the serialized pinned-item list in Taskband.
-    // Locate known shortcut names without assuming record sizes or alignment.
-    use windows_sys::Win32::System::Registry::*;
-    let mut length = 0u32;
-    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband");
-    unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key.as_ptr(),
-            w!("Favorites"),
-            RRF_RT_REG_BINARY,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut length,
-        );
-    }
-    let mut data = vec![0u8; length as usize];
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key.as_ptr(),
-            w!("Favorites"),
-            RRF_RT_REG_BINARY,
-            std::ptr::null_mut(),
-            data.as_mut_ptr().cast(),
-            &mut length,
-        )
-    };
-    shortcuts.sort_by_cached_key(|path| {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let bytes: Vec<_> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let order = if status == 0 && !bytes.is_empty() {
-            data.windows(bytes.len())
-                .position(|part| part == bytes)
-                .unwrap_or(usize::MAX)
-        } else {
-            usize::MAX
-        };
-        (order, name.to_lowercase())
-    });
-    shortcuts.extend(crate::order::local());
-    shortcuts.dedup();
-    crate::order::apply(&mut shortcuts);
-    shortcuts
-}
-
 fn process_path(pid: u32) -> String {
     let Some(process) =
         Handle::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })

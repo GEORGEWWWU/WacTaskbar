@@ -28,7 +28,6 @@ impl Material {
 pub enum Glyph {
     Start,
     Search,
-    Folder,
     More,
 }
 
@@ -133,16 +132,32 @@ impl Icon {
         use windows_sys::Win32::UI::Shell::*;
         let name = wide(&path.to_string_lossy());
         let mut info = SHFILEINFOW::default();
+        let mut pidl = std::ptr::null_mut();
         if unsafe {
-            SHGetFileInfoW(
+            SHParseDisplayName(
                 name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut pidl,
+                0,
+                std::ptr::null_mut(),
+            )
+        } < 0
+        {
+            return None;
+        }
+        let result = unsafe {
+            SHGetFileInfoW(
+                pidl.cast(),
                 0,
                 &mut info,
                 std::mem::size_of::<SHFILEINFOW>() as u32,
-                SHGFI_ICON | SHGFI_LARGEICON,
+                SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
             )
-        } == 0
-        {
+        };
+        unsafe {
+            windows::Win32::System::Com::CoTaskMemFree(Some(pidl.cast()));
+        }
+        if result == 0 {
             return None;
         }
         let image = Self::from_native(info.hIcon, size);
@@ -151,30 +166,6 @@ impl Icon {
         }
         image
     }
-    pub fn explorer(size: i32) -> Option<Self> {
-        let mut large = null_mut();
-        let file = std::env::var_os("WINDIR")?;
-        let path = wide(
-            &std::path::PathBuf::from(file)
-                .join("explorer.exe")
-                .to_string_lossy(),
-        );
-        unsafe {
-            windows_sys::Win32::UI::Shell::ExtractIconExW(
-                path.as_ptr(),
-                0,
-                &mut large,
-                null_mut(),
-                1,
-            )
-        };
-        let icon = Self::from_native(large, size);
-        if !large.is_null() {
-            unsafe { DestroyIcon(large) };
-        }
-        icon
-    }
-
     pub fn symbol(symbol: &str, size: i32) -> Option<Self> {
         let source_size = size * 4;
         let mut dib = Dib::new(source_size, source_size)?;
@@ -465,7 +456,6 @@ impl Canvas {
         let symbol = match glyph {
             Glyph::Start => "\u{e8a5}",
             Glyph::Search => "\u{e721}",
-            Glyph::Folder => "\u{e8b7}",
             Glyph::More => "\u{e712}",
         };
         let size = (20.0 * self.scale).round() as i32;
