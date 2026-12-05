@@ -517,3 +517,60 @@ pub fn input_label() -> String {
         }
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NetworkKind {
+    Wired,
+    Wireless,
+    Disconnected,
+}
+
+pub fn network_kind() -> Option<NetworkKind> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    let mut bytes = 16384u32;
+    let mut buffer = vec![0u64; (bytes as usize).div_ceil(8)];
+    for _ in 0..2 {
+        let result = unsafe {
+            GetAdaptersAddresses(
+                0,
+                GAA_FLAG_INCLUDE_GATEWAYS,
+                std::ptr::null(),
+                buffer.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if result == ERROR_BUFFER_OVERFLOW {
+            if bytes > 1024 * 1024 {
+                return None;
+            }
+            buffer.resize((bytes as usize).div_ceil(8), 0);
+            continue;
+        }
+        if result != 0 {
+            return None;
+        }
+        let mut adapter = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        let mut selected = None;
+        let mut metric = u32::MAX;
+        while !adapter.is_null() {
+            let item = unsafe { &*adapter };
+            if item.OperStatus == 1
+                && !item.FirstGatewayAddress.is_null()
+                && item.Ipv4Metric < metric
+            {
+                let kind = match item.IfType {
+                    6 | 23 => Some(NetworkKind::Wired),
+                    71 => Some(NetworkKind::Wireless),
+                    _ => None,
+                };
+                if kind.is_some() {
+                    selected = kind;
+                    metric = item.Ipv4Metric;
+                }
+            }
+            adapter = item.Next;
+        }
+        return Some(selected.unwrap_or(NetworkKind::Disconnected));
+    }
+    None
+}

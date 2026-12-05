@@ -31,7 +31,7 @@ pub enum Glyph {
     Start,
     Search,
     More,
-    Network,
+    Network(crate::shell::NetworkKind),
     Volume,
 }
 
@@ -470,10 +470,14 @@ impl Canvas {
             Glyph::Start => "\u{e8a5}",
             Glyph::Search => "\u{e721}",
             Glyph::More => "\u{e712}",
-            Glyph::Network => "\u{e701}",
+            Glyph::Network(kind) => match kind {
+                crate::shell::NetworkKind::Wired => "\u{e839}",
+                crate::shell::NetworkKind::Wireless => "\u{e701}",
+                crate::shell::NetworkKind::Disconnected => "\u{e774}",
+            },
             Glyph::Volume => "\u{e767}",
         };
-        let size = (if matches!(glyph, Glyph::Network | Glyph::Volume) {
+        let size = (if matches!(glyph, Glyph::Network(_) | Glyph::Volume) {
             14.0
         } else {
             20.0
@@ -485,17 +489,17 @@ impl Canvas {
     }
     pub fn input_indicator(&mut self, center: f32, label: &str) {
         let label = if label == "中" { "中" } else { "A" };
-        if let Some(icon) = Icon::label(label, (14.0 * self.scale).round() as i32) {
+        if let Some(icon) = Icon::label(label, (12.0 * self.scale).round() as i32) {
             self.icon(center, 22., &icon);
         }
     }
     pub fn tray_arrow(&mut self, center: f32, angle: f32) {
-        let Some(icon) = Icon::symbol("\u{e70e}", (14.0 * self.scale).round() as i32) else {
+        let Some(icon) = Icon::symbol("\u{e70e}", (13.0 * self.scale).round() as i32) else {
             return;
         };
         let radius = (icon.size as f32 * 0.75).ceil() as i32;
         let cx = (center * self.scale).round() as i32;
-        let cy = (22. * self.scale).round() as i32;
+        let cy = (21. * self.scale).round() as i32;
         let width = self.frame.width;
         let height = self.frame.height;
         let pixels = self.frame.pixels();

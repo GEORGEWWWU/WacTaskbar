@@ -489,6 +489,7 @@ struct Dock {
     tray_target: f32,
     tray_started: std::time::Instant,
     input_label: String,
+    network: shell::NetworkKind,
     attention: attention::Attention,
     hover: Option<Item>,
     pressed: Option<Item>,
@@ -525,6 +526,7 @@ impl Dock {
             tray_target: 0.,
             tray_started: std::time::Instant::now(),
             input_label: shell::input_label(),
+            network: shell::network_kind().unwrap_or(shell::NetworkKind::Disconnected),
             attention: attention::Attention::default(),
             hover: None,
             pressed: None,
@@ -934,7 +936,7 @@ impl Dock {
                 Item::Search => glyph = Some(Glyph::Search),
                 Item::More => glyph = Some(Glyph::More),
                 Item::Tray => canvas.tray_arrow(center, self.tray_angle),
-                Item::Network => glyph = Some(Glyph::Network),
+                Item::Network => glyph = Some(Glyph::Network(self.network)),
                 Item::Volume => glyph = Some(Glyph::Volume),
                 Item::Input => canvas.input_indicator(center, &self.input_label),
                 Item::Pin(index) => {
@@ -1162,7 +1164,9 @@ impl Dock {
                     shell::keep_native_hidden(false);
                     post(TRAY_STATE);
                     let input = shell::input_label();
-                    let changed = input != self.input_label;
+                    let network = shell::network_kind().unwrap_or(self.network);
+                    let changed = input != self.input_label || network != self.network;
+                    self.network = network;
                     self.input_label = input;
                     if self.refresh_windows() || changed {
                         self.draw(true);
