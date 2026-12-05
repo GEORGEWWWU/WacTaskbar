@@ -111,7 +111,30 @@ pub fn restore_pending() {
     if primary_taskbar().is_null() {
         return;
     }
-    visit_taskbars(|hwnd| unsafe { ShowWindowAsync(hwnd, SW_SHOWNA) });
+    visit_taskbars(|hwnd| unsafe {
+        let original = RemovePropW(hwnd, w!("WacTaskbar.NativeStyle")) as usize;
+        let alpha = RemovePropW(hwnd, w!("WacTaskbar.NativeAlpha")) as usize;
+        let color = RemovePropW(hwnd, w!("WacTaskbar.NativeColor")) as usize;
+        let flags = RemovePropW(hwnd, w!("WacTaskbar.NativeFlags")) as usize;
+        if original != 0 {
+            if (original - 1) & WS_EX_LAYERED as usize != 0
+                && alpha != 0
+                && color != 0
+                && flags != 0
+            {
+                SetLayeredWindowAttributes(
+                    hwnd,
+                    (color - 1) as u32,
+                    (alpha - 1) as u8,
+                    (flags - 1) as u32,
+                );
+            } else {
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (original - 1) as isize);
+        }
+        ShowWindowAsync(hwnd, SW_SHOWNA)
+    });
     set_taskbar_state(state as isize);
     let _ = fs::remove_file(path);
 }
@@ -129,14 +152,21 @@ pub fn is_taskbar(hwnd: HWND) -> bool {
             .any(|class| name[..len].iter().copied().eq(class.encode_utf16()))
 }
 
-fn visit_taskbars<F: Fn(HWND) -> i32>(action: F) {
-    unsafe extern "system" fn each<F: Fn(HWND) -> i32>(hwnd: HWND, context: LPARAM) -> BOOL {
-        if is_taskbar(hwnd) {
-            unsafe { (&*(context as *const F))(hwnd) };
+fn visit_taskbars(action: impl Fn(HWND) -> i32) {
+    // Layered Shell windows can be omitted from EnumWindows. Resolve the known
+    // classes directly so recovery always restores transparency and styles.
+    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut previous = std::ptr::null_mut();
+        loop {
+            let hwnd =
+                unsafe { FindWindowExW(std::ptr::null_mut(), previous, class, std::ptr::null()) };
+            if hwnd.is_null() {
+                break;
+            }
+            action(hwnd);
+            previous = hwnd;
         }
-        1
     }
-    unsafe { EnumWindows(Some(each::<F>), (&raw const action) as LPARAM) };
 }
 
 fn set_taskbar_state(state: isize) {
@@ -159,10 +189,48 @@ pub fn keep_native_hidden(set_autohide: bool) {
         }
     }
     visit_taskbars(|hwnd| unsafe {
-        if IsWindowVisible(hwnd) != 0 {
-            ShowWindowAsync(hwnd, SW_HIDE)
+        let key = w!("WacTaskbar.NativeStyle");
+        if GetPropW(hwnd, key).is_null() {
+            let original = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let mut alpha = 255u8;
+            let mut color = 0u32;
+            let mut flags = LWA_ALPHA;
+            if original & WS_EX_LAYERED as isize != 0 {
+                GetLayeredWindowAttributes(hwnd, &mut color, &mut alpha, &mut flags);
+            }
+            SetPropW(
+                hwnd,
+                w!("WacTaskbar.NativeAlpha"),
+                (alpha as usize + 1) as HANDLE,
+            );
+            SetPropW(
+                hwnd,
+                w!("WacTaskbar.NativeColor"),
+                (color as usize + 1) as HANDLE,
+            );
+            SetPropW(
+                hwnd,
+                w!("WacTaskbar.NativeFlags"),
+                (flags as usize + 1) as HANDLE,
+            );
+
+            if SetPropW(hwnd, key, (original as usize + 1) as HANDLE) == 0 {
+                return ShowWindowAsync(hwnd, SW_HIDE);
+            }
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_EXSTYLE,
+                original | WS_EX_LAYERED as isize | WS_EX_TRANSPARENT as isize,
+            );
+        }
+        if SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA) != 0 {
+            if IsWindowVisible(hwnd) == 0 {
+                ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE)
+            } else {
+                0
+            }
         } else {
-            0
+            ShowWindowAsync(hwnd, SW_HIDE)
         }
     });
 }
@@ -424,5 +492,28 @@ pub fn shortcut_target(path: &std::path::Path) -> String {
             Ok(String::from_utf16_lossy(&buffer[..length]))
         })();
         result.unwrap_or_default()
+    }
+}
+
+pub fn input_label() -> String {
+    unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+        let layout = GetKeyboardLayout(thread) as usize;
+        let language = (layout & 0xffff) as u32;
+        if language & 0x3ff == 4 {
+            return "中".into();
+        }
+        let mut text = [0u16; 16];
+        let length = windows_sys::Win32::Globalization::GetLocaleInfoW(
+            language,
+            windows_sys::Win32::Globalization::LOCALE_SISO639LANGNAME,
+            text.as_mut_ptr(),
+            text.len() as i32,
+        );
+        if length > 1 {
+            String::from_utf16_lossy(&text[..length as usize - 1]).to_uppercase()
+        } else {
+            "A".into()
+        }
     }
 }

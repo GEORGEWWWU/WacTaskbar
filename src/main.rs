@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
+mod attention;
 mod backdrop;
 mod identity;
+mod native_shell;
 mod order;
 mod paint;
 mod preview;
@@ -30,6 +32,8 @@ use windows_sys::w;
 const ACRYLIC_CLASS: *const u16 = w!("WacTaskbar.Acrylic");
 const APPBAR_CLASS: *const u16 = w!("WacTaskbar.AppBar");
 const REFRESH: u32 = WM_APP + 2;
+const ATTENTION: u32 = WM_APP + 9;
+const TIMER_ATTENTION: usize = 8;
 const RESERVE: u32 = WM_APP + 3;
 const NATIVE_SHOW: u32 = WM_APP + 4;
 const EXPLORER: u32 = WM_APP + 5;
@@ -56,6 +60,13 @@ fn main() {
         && let Ok(pid) = pid.parse()
     {
         shell::run_guard(pid);
+        return;
+    }
+    if let [command, dock, target, action, lookup] = args.as_slice()
+        && command == "--native-shell"
+        && let Ok(dock) = dock.parse::<usize>()
+    {
+        native_shell::run_helper(dock, target, action == "context", lookup == "name");
         return;
     }
     let restore = args.iter().any(|arg| arg == "--restore");
@@ -119,7 +130,14 @@ unsafe extern "system" fn dock_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => post(RESERVE),
         WM_SETTINGCHANGE | WM_TIMECHANGE | WM_DWMCOMPOSITIONCHANGED => post(RESERVE),
-        _ if msg == SHELL_MESSAGE.load(Relaxed) && msg != 0 => post(REFRESH),
+        _ if msg == SHELL_MESSAGE.load(Relaxed) && msg != 0 => {
+            if wp == 0x8006 || wp == 6 || wp == 2 {
+                unsafe {
+                    PostMessageW(hwnd, ATTENTION, wp, lp);
+                }
+            }
+            post(REFRESH);
+        }
         _ if msg == TASKBAR_CREATED.load(Relaxed) && msg != 0 => post(EXPLORER),
         _ => {}
     }
@@ -362,6 +380,10 @@ enum Item {
     Task(usize),
     More,
     Clock,
+    Tray,
+    Network,
+    Volume,
+    Input,
     Pin(usize),
 }
 
@@ -386,7 +408,8 @@ impl Layout {
         const EDGE: f32 = 8.0;
         const GROUP_GAP: f32 = 16.0;
         const CLOCK: f32 = 88.0;
-        let fixed = EDGE * 2.0 + SLOT * 2.0 + CLOCK + GROUP_GAP * 2.0;
+        const TRAY_WIDTH: f32 = SLOT * 4.0;
+        let fixed = EDGE * 2.0 + SLOT * 2.0 + CLOCK + GROUP_GAP * 2.0 + TRAY_WIDTH;
         let room = (((monitor_width - fixed) / SLOT).floor() as usize).clamp(1, 40);
         let overflow = task_count > room;
         let visible_tasks = if overflow { room - 1 } else { task_count };
@@ -415,6 +438,10 @@ impl Layout {
         }
         let clock_divider = x + GROUP_GAP / 2.0;
         x += GROUP_GAP;
+        add(&mut slots, &mut x, Item::Tray, SLOT);
+        add(&mut slots, &mut x, Item::Network, SLOT);
+        add(&mut slots, &mut x, Item::Volume, SLOT);
+        add(&mut slots, &mut x, Item::Input, SLOT);
         add(&mut slots, &mut x, Item::Clock, CLOCK);
 
         Self {
@@ -443,6 +470,8 @@ struct Dock {
     preview: Option<Box<preview::Preview>>,
     pins: Vec<Pin>,
     active: HWND,
+    input_label: String,
+    attention: attention::Attention,
     hover: Option<Item>,
     pressed: Option<Item>,
     drag_origin: Option<POINT>,
@@ -472,6 +501,8 @@ impl Dock {
             preview: preview::Preview::new(hwnd),
             pins: Vec::new(),
             active: null_mut(),
+            input_label: shell::input_label(),
+            attention: attention::Attention::default(),
             hover: None,
             pressed: None,
             drag_origin: None,
@@ -615,9 +646,10 @@ impl Dock {
         let active = shell::active_task();
         let fullscreen = shell::fullscreen(self.monitor, self.bounds);
         let changed = self.active != active || self.fullscreen != fullscreen;
+        let acknowledged = self.attention.clear(active as usize);
         self.active = active;
         self.fullscreen = fullscreen;
-        changed
+        changed || acknowledged
     }
 
     fn layout(&self) -> Layout {
@@ -844,7 +876,17 @@ impl Dock {
                 Item::Start => glyph = Some(Glyph::Start),
                 Item::Search => glyph = Some(Glyph::Search),
                 Item::More => glyph = Some(Glyph::More),
+                Item::Tray => glyph = Some(Glyph::Tray),
+                Item::Network => glyph = Some(Glyph::Network),
+                Item::Volume => glyph = Some(Glyph::Volume),
+                Item::Input => canvas.text(center, 13., &self.input_label, 16., 400, 230),
                 Item::Pin(index) => {
+                    if let Some(alpha) = self
+                        .attention
+                        .alpha(self.pins[index].windows.iter().map(|hwnd| *hwnd as usize))
+                    {
+                        canvas.rect([slot.start + 2., 4., 36., 36.], 6., 0xffad42, alpha);
+                    }
                     let windows = &self.pins[index].windows;
                     if !windows.is_empty() {
                         let active = windows.contains(&self.active);
@@ -863,6 +905,12 @@ impl Dock {
                 Item::Task(index) => {
                     let task = &self.tasks[index];
                     let active = task.windows.contains(&self.active);
+                    if let Some(alpha) = self
+                        .attention
+                        .alpha(task.windows.iter().map(|hwnd| *hwnd as usize))
+                    {
+                        canvas.rect([slot.start + 2., 4., 36., 36.], 6., 0xffad42, alpha);
+                    }
                     if active {
                         canvas.rect([slot.start + 2.0, 4.0, 36.0, 36.0], 6.0, 0xffffff, 10);
                     }
@@ -926,6 +974,31 @@ impl Dock {
             )
         };
         match message.message {
+            ATTENTION => {
+                let hwnd = message.lParam as HWND;
+                if message.wParam == 0x8006 && unsafe { IsWindow(hwnd) } != 0 && hwnd != self.active
+                {
+                    let mut count = 3u32;
+                    unsafe {
+                        SystemParametersInfoW(
+                            SPI_GETFOREGROUNDFLASHCOUNT,
+                            0,
+                            (&raw mut count).cast(),
+                            0,
+                        );
+                    }
+                    self.attention.request(hwnd as usize, count);
+                    unsafe {
+                        SetTimer(self.hwnd, TIMER_ATTENTION, 500, None);
+                    }
+                } else {
+                    self.attention.clear(hwnd as usize);
+                }
+                self.draw(true);
+            }
+            native_shell::FAILURE => {
+                show_error("Explorer 的原生菜单或托盘入口暂不可用，请稍后重试。");
+            }
             REFRESH => {
                 if !self.refresh_pending {
                     self.refresh_pending = true;
@@ -954,6 +1027,15 @@ impl Dock {
                 unsafe { SetTimer(self.hwnd, TIMER_EXPLORER, 800, None) };
             }
             WM_TIMER => match message.wParam {
+                TIMER_ATTENTION => {
+                    self.attention.tick();
+                    if !self.attention.animating() {
+                        unsafe {
+                            KillTimer(self.hwnd, TIMER_ATTENTION);
+                        }
+                    }
+                    self.draw(true);
+                }
                 TIMER_WINDOWS => {
                     unsafe { KillTimer(self.hwnd, TIMER_WINDOWS) };
                     self.refresh_pending = false;
@@ -975,7 +1057,11 @@ impl Dock {
                     self.show_preview();
                 }
                 TIMER_SYNC => {
-                    if self.refresh_windows() {
+                    shell::keep_native_hidden(false);
+                    let input = shell::input_label();
+                    let changed = input != self.input_label;
+                    self.input_label = input;
+                    if self.refresh_windows() || changed {
                         self.draw(true);
                     }
                 }
@@ -1105,8 +1191,21 @@ impl Dock {
                 }
             }
             WM_RBUTTONUP => {
+                self.hover = None;
+                unsafe {
+                    KillTimer(self.hwnd, TIMER_PREVIEW);
+                }
+                if let Some(preview) = &mut self.preview {
+                    preview.hide();
+                }
                 let (x, y) = item_at();
-                if let Some(Item::Pin(index)) = self.hit(x, y) {
+                if let Some(Item::Volume) = self.hit(x, y) {
+                    native_shell::tray_action(self.hwnd, "音量", true);
+                } else if let Some(Item::Network) = self.hit(x, y) {
+                    native_shell::tray_action(self.hwnd, "网络", true);
+                } else if let Some(Item::Input) = self.hit(x, y) {
+                    native_shell::tray_action(self.hwnd, "@input", true);
+                } else if let Some(Item::Pin(index)) = self.hit(x, y) {
                     self.pin_menu(index);
                 } else if let Some(Item::Task(index)) = self.hit(x, y) {
                     self.task_menu(index);
@@ -1177,6 +1276,10 @@ impl Dock {
                 }
             }
             Item::More => self.more_menu(),
+            Item::Tray => native_shell::tray_action(self.hwnd, "显示隐藏的图标", false),
+            Item::Network => native_shell::tray_action(self.hwnd, "网络", false),
+            Item::Volume => native_shell::tray_action(self.hwnd, "音量", false),
+            Item::Input => native_shell::tray_action(self.hwnd, "@input", false),
             Item::Clock => shell::native_shortcut(b'N'.into()),
             Item::Pin(index) => self.pin_click(index),
         }
@@ -1240,47 +1343,11 @@ impl Dock {
     }
 
     fn pin_menu(&mut self, index: usize) {
-        let path = self.pins[index].path.clone();
-        let windows = self.pins[index].windows.clone();
-        let recent = identity::shortcut_id(&path)
-            .map(|id| identity::recent(&id))
-            .unwrap_or_default();
-        let mut items = vec![(1, "打开新窗口", false), (2, "关闭所有窗口", false)];
-        if !recent.is_empty() {
-            items.push((0, "", false));
-        }
-        for (i, (name, _)) in recent.iter().enumerate() {
-            items.push((100 + i as u32, name.as_str(), false));
-        }
-        let selected = self.popup(&items);
-        match selected {
-            1 => shell::launch(shell::wide(&path.to_string_lossy()).as_ptr()),
-            2 => {
-                for hwnd in windows {
-                    unsafe {
-                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                    }
-                }
-            }
-            100.. => {
-                if let Some((_, path)) = recent.get((selected - 100) as usize) {
-                    shell::launch(shell::wide(path).as_ptr());
-                }
-            }
-            _ => {}
-        }
+        native_shell::app_context(self.hwnd, &self.pins[index].identity);
     }
 
     fn task_menu(&mut self, index: usize) {
-        let hwnd = self.tasks[index].hwnd;
-        let title = shell::window_title(hwnd).replace('&', "&&");
-        match self.popup(&[(1, &title, false), (0, "", false), (2, "关闭窗口", false)]) {
-            1 => shell::activate(hwnd),
-            2 => {
-                unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
-            }
-            _ => {}
-        }
+        native_shell::window_context(self.hwnd, self.tasks[index].hwnd);
     }
 
     fn more_menu(&mut self) {

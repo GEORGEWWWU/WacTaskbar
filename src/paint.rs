@@ -29,6 +29,9 @@ pub enum Glyph {
     Start,
     Search,
     More,
+    Tray,
+    Network,
+    Volume,
 }
 
 pub struct Dib {
@@ -457,6 +460,9 @@ impl Canvas {
             Glyph::Start => "\u{e8a5}",
             Glyph::Search => "\u{e721}",
             Glyph::More => "\u{e712}",
+            Glyph::Tray => "\u{e70e}",
+            Glyph::Network => "\u{e701}",
+            Glyph::Volume => "\u{e767}",
         };
         let size = (20.0 * self.scale).round() as i32;
         if let Some(icon) = Icon::symbol(symbol, size) {

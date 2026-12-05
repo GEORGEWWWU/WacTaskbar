@@ -1,10 +1,9 @@
 use crate::shell::{self, wide};
 use std::path::Path;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::PropertiesSystem::*;
-use windows::Win32::UI::Shell::*;
 use windows::core::{GUID, PCWSTR};
 
 const APP_ID: PROPERTYKEY = PROPERTYKEY {
@@ -64,32 +63,6 @@ pub fn shortcut_key(path: &Path) -> String {
     shortcut_id(path)
         .map(|id| format!("appid:{}", id.to_lowercase()))
         .unwrap_or_else(|| format!("exe:{}", shell::shortcut_target(path).to_lowercase()))
-}
-
-pub fn recent(app_id: &str) -> Vec<(String, String)> {
-    unsafe {
-        let result = (|| -> windows::core::Result<Vec<(String, String)>> {
-            let lists: IApplicationDocumentLists =
-                CoCreateInstance(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER)?;
-            lists.SetAppID(PCWSTR(wide(app_id).as_ptr()))?;
-            let array: Common::IObjectArray = lists.GetList(ADLT_RECENT, 12)?;
-            let mut items = Vec::new();
-            for index in 0..array.GetCount()? {
-                if let Ok(item) = array.GetAt::<IShellItem>(index) {
-                    let name = item.GetDisplayName(SIGDN_NORMALDISPLAY)?;
-                    let path = item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?;
-                    let strings = (name.to_string(), path.to_string());
-                    CoTaskMemFree(Some(name.0.cast()));
-                    CoTaskMemFree(Some(path.0.cast()));
-                    if let (Ok(name), Ok(path)) = strings {
-                        items.push((name, path));
-                    }
-                }
-            }
-            Ok(items)
-        })();
-        result.unwrap_or_default()
-    }
 }
 
 #[link(name = "kernel32")]
